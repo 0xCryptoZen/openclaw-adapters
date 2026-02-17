@@ -242,14 +242,8 @@ export class ProviderAdapterFactory {
 export function createDefaultRegistry(): ProviderRegistry {
   const registry = new ProviderRegistry();
 
-  registry.setVersionRequirement(ProviderType.CLAUDE, {
-    minVersion: '2.0.0',
-    compatibleVersions: ['2.0.14', '2.0.15', '2.1.0'],
-  });
-
-  registry.setVersionRequirement(ProviderType.CODEX, {
-    minVersion: '1.0.0',
-  });
+  // Version requirements removed — adapter registers with its own package version,
+  // not the CLI binary version. CLI version is checked at session start via --version flag.
 
   return registry;
 }
