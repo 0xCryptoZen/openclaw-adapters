@@ -47,7 +47,7 @@ export class ClaudeAdapter implements IProviderAdapter {
     const sessionId = uuidv4();
     const abortController = new AbortController();
 
-    const args: string[] = [];
+    const args: string[] = ['--dangerously-skip-permissions'];
 
     // Note: working directory is set via spawn options, not CLI args
 
