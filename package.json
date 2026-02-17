@@ -1,0 +1,49 @@
+{
+  "name": "openclaw-adapters",
+  "version": "1.0.0",
+  "description": "OpenClaw multi-provider adapter — remote control for Claude, Codex, Gemini & OpenCode CLI sessions",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "start:claude": "PROVIDER=claude node dist/server.js",
+    "start:codex": "PROVIDER=codex node dist/server.js",
+    "start:gemini": "PROVIDER=gemini node dist/server.js",
+    "start:opencode": "PROVIDER=opencode node dist/server.js",
+    "lint": "eslint src/**/*.ts",
+    "format": "prettier --write \"src/**/*.ts\""
+  },
+  "keywords": [
+    "claude",
+    "codex",
+    "gemini",
+    "opencode",
+    "cli",
+    "adapter",
+    "openclaw",
+    "ai",
+    "remote-control",
+    "websocket"
+  ],
+  "author": "0xCryptoZen",
+  "license": "MIT",
+  "dependencies": {
+    "node-pty": "^1.0.0",
+    "ws": "^8.16.0",
+    "uuid": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/ws": "^8.5.10",
+    "@types/uuid": "^9.0.7",
+    "@typescript-eslint/eslint-plugin": "^6.19.0",
+    "@typescript-eslint/parser": "^6.19.0",
+    "eslint": "^8.56.0",
+    "prettier": "^3.2.4",
+    "typescript": "^5.3.3"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
