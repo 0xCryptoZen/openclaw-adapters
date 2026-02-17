@@ -146,6 +146,9 @@ export class SessionManager extends EventEmitter {
     if (!session) {
       throw new Error(`Session ${sessionId} not found`);
     }
+    if (session.state === SessionState.EXITED || session.state === SessionState.ERROR) {
+      throw new Error(`Session ${sessionId} has already exited`);
+    }
 
     // Add to message queue
     this.enqueueMessage(sessionId, input, session.mode, isolate);
@@ -345,6 +348,12 @@ export class SessionManager extends EventEmitter {
           previousState: event.previousState,
           newState: event.state,
         });
+        // 进程退出时同步清理 SessionManager 中的记录
+        if (event.state === SessionState.EXITED || event.state === SessionState.ERROR) {
+          this.messageQueues.delete(sessionId);
+          this.sessions.delete(sessionId);
+          this.emit('session:stopped', { sessionId });
+        }
         break;
 
       case EventType.APPROVAL_REQUEST:

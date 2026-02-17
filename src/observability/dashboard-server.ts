@@ -159,6 +159,32 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
   .scroll-body::-webkit-scrollbar { width: 6px; }
   .scroll-body::-webkit-scrollbar-track { background: #161b22; }
   .scroll-body::-webkit-scrollbar-thumb { background: #30363d; border-radius: 3px; }
+
+  tr.data-row { cursor: pointer; }
+  tr.data-row:hover td { background: #1c2129; }
+  tr.data-row td:first-child::before {
+    content: '▶'; font-size: 9px; color: #484f58; margin-right: 6px;
+    display: inline-block; transition: transform 0.15s;
+  }
+  tr.data-row.expanded td:first-child::before { transform: rotate(90deg); color: #58a6ff; }
+  tr.detail-row { display: none; }
+  tr.detail-row.visible { display: table-row; }
+  tr.detail-row td { padding: 0; border-bottom: 1px solid #30363d; }
+  .detail-panel {
+    background: #0d1117; padding: 12px 16px 14px 32px;
+    border-top: 1px solid #21262d;
+    display: grid; grid-template-columns: 140px 1fr; gap: 6px 12px;
+    font-size: 12px;
+  }
+  .detail-key { color: #8b949e; font-size: 11px; text-transform: uppercase; padding-top: 1px; }
+  .detail-val { color: #c9d1d9; word-break: break-all; font-family: monospace; }
+  .detail-val.full-text {
+    white-space: pre-wrap; max-height: 200px; overflow-y: auto;
+    background: #161b22; border: 1px solid #30363d; border-radius: 4px;
+    padding: 6px 8px; color: #e6edf3;
+  }
+  .detail-val.full-text::-webkit-scrollbar { width: 4px; }
+  .detail-val.full-text::-webkit-scrollbar-thumb { background: #30363d; border-radius: 2px; }
 </style>
 </head>
 <body>
@@ -278,18 +304,45 @@ function renderRecords(records) {
 
   tbody.innerHTML = records.map(function(r) {
     var detail = r.inputSnippet || r.outputSnippet || (r.metadata ? JSON.stringify(r.metadata) : '-');
-    if (detail.length > 80) detail = detail.substring(0, 80) + '...';
+    var detailShort = detail.length > 80 ? detail.substring(0, 80) + '...' : detail;
     var sessionShort = r.sessionId ? r.sessionId.substring(0, 8) : '-';
+    var rowId = 'row-' + r.id;
+    var detailId = 'detail-' + r.id;
+    var fullText = r.inputSnippet || r.outputSnippet || '';
+    var metaStr = r.metadata ? JSON.stringify(r.metadata, null, 2) : '';
 
-    return '<tr>' +
+    var dataRow = '<tr class="data-row" id="' + rowId + '" onclick="toggleDetail(\'' + r.id + '\')">' +
       '<td style="color:#484f58">' + escapeHtml(r.id) + '</td>' +
       '<td class="time">' + formatTime(r.timestamp) + '</td>' +
       '<td><span class="session-id" title="' + escapeHtml(r.sessionId) + '">' + escapeHtml(sessionShort) + '</span></td>' +
       '<td><span class="action-badge action-' + r.action + '">' + r.action + '</span></td>' +
-      '<td class="snippet" title="' + escapeHtml(r.inputSnippet || r.outputSnippet || '') + '">' + escapeHtml(detail) + '</td>' +
+      '<td class="snippet">' + escapeHtml(detailShort) + '</td>' +
       '<td class="status-' + r.status + '">' + r.status + '</td>' +
       '</tr>';
+
+    var detailPanel = '<div class="detail-panel">' +
+      '<span class="detail-key">Session ID</span><span class="detail-val">' + escapeHtml(r.sessionId || '-') + '</span>' +
+      '<span class="detail-key">Time</span><span class="detail-val">' + new Date(r.timestamp).toLocaleString('zh-CN') + '</span>' +
+      '<span class="detail-key">Action</span><span class="detail-val">' + escapeHtml(r.action) + '</span>' +
+      '<span class="detail-key">Status</span><span class="detail-val status-' + r.status + '">' + r.status + '</span>' +
+      (fullText ? '<span class="detail-key">Detail</span><span class="detail-val full-text">' + escapeHtml(fullText) + '</span>' : '') +
+      (metaStr ? '<span class="detail-key">Metadata</span><span class="detail-val full-text">' + escapeHtml(metaStr) + '</span>' : '') +
+      '</div>';
+
+    var detailRow = '<tr class="detail-row" id="' + detailId + '">' +
+      '<td colspan="6">' + detailPanel + '</td>' +
+      '</tr>';
+
+    return dataRow + detailRow;
   }).join('');
+}
+
+function toggleDetail(id) {
+  var row = document.getElementById('row-' + id);
+  var detail = document.getElementById('detail-' + id);
+  if (!row || !detail) return;
+  var expanded = row.classList.toggle('expanded');
+  detail.classList.toggle('visible', expanded);
 }
 
 async function refresh() {

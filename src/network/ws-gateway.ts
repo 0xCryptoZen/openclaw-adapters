@@ -1,33 +1,30 @@
 /**
- * WebSocket Gateway
- * Handles real-time bidirectional communication between clients and sessions
- * Based on patterns from slopus/happy repository
+ * WebSocket Gateway - 简化版
+ * 与 codex/gemini/opencode 采用统一的 type-based 协议：
+ *
+ * 客户端 → 服务端：
+ *   { type: "session.create", id?, params: { workingDirectory? } }
+ *   { type: "session.list",   id? }
+ *   { type: "session.stop",   id?, sessionId }
+ *   { type: "input",          sessionId, data }
+ *   { type: "approve",        sessionId }
+ *   { type: "deny",           sessionId }
+ *
+ * 服务端 → 客户端：
+ *   { id, result }                          // RPC 响应
+ *   { id, error }                           // RPC 错误
+ *   { event: { type, sessionId, data } }    // 会话事件（output、state 等）
  */
 
 import { WebSocketServer, WebSocket } from 'ws';
 import { EventEmitter } from 'events';
 import { IncomingMessage } from 'http';
-import {
-  SessionId,
-  SessionEvent,
-  WSMessage,
-  WSEventMessage,
-  IProviderAdapter,
-} from '../types';
+import { SessionId, SessionEvent, IProviderAdapter } from '../types';
 import { SessionManager } from '../core/session-manager';
 
 interface ClientConnection {
   id: string;
   socket: WebSocket;
-  sessionId?: SessionId;
-  authenticated: boolean;
-  metadata: Record<string, any>;
-  subscriptions: Set<SessionId>;
-}
-
-interface RPCHandler {
-  method: string;
-  handler: (params: any, client: ClientConnection) => Promise<any>;
 }
 
 export interface WSGatewayOptions {
@@ -41,7 +38,6 @@ export interface WSGatewayOptions {
 export class WSGateway extends EventEmitter {
   private wss: WebSocketServer | null = null;
   private clients = new Map<string, ClientConnection>();
-  private rpcHandlers = new Map<string, RPCHandler>();
   private options: Required<Omit<WSGatewayOptions, 'authValidator'>> & Pick<WSGatewayOptions, 'authValidator'>;
   private connectionSeq = 0;
   private adapter: IProviderAdapter | null = null;
@@ -52,27 +48,27 @@ export class WSGateway extends EventEmitter {
   ) {
     super();
     this.options = {
-      port: options.port || 7000,
+      port: options.port || 8080,
       host: options.host || '127.0.0.1',
       authRequired: options.authRequired ?? false,
       authValidator: options.authValidator,
       maxConnections: options.maxConnections || 100,
     };
 
-    this.setupSessionManagerListeners();
-    this.registerDefaultRPCHandlers();
+    // 把 sessionManager 的事件广播给所有客户端
+    this.sessionManager.on('session:event', ({ sessionId, event }: any) => {
+      this.broadcast({ event: { ...event, sessionId } });
+    });
   }
 
-  /**
-   * Start WebSocket server
-   */
+  setAdapter(adapter: IProviderAdapter): void {
+    this.adapter = adapter;
+  }
+
   async start(): Promise<void> {
     return new Promise((resolve, reject) => {
       try {
-        this.wss = new WebSocketServer({
-          port: this.options.port,
-          host: this.options.host,
-        });
+        this.wss = new WebSocketServer({ port: this.options.port, host: this.options.host });
 
         this.wss.on('connection', (socket, request) => {
           this.handleConnection(socket, request);
@@ -94,459 +90,145 @@ export class WSGateway extends EventEmitter {
     });
   }
 
-  /**
-   * Stop WebSocket server
-   */
   async stop(): Promise<void> {
     return new Promise((resolve) => {
-      if (!this.wss) {
-        resolve();
-        return;
-      }
-
-      // Close all client connections
-      this.clients.forEach((client) => {
-        client.socket.close(1001, 'Server shutting down');
-      });
+      if (!this.wss) { resolve(); return; }
+      this.clients.forEach((client) => client.socket.close(1001, 'Server shutting down'));
       this.clients.clear();
-
-      // Close server
-      this.wss.close(() => {
-        console.log('WebSocket server stopped');
-        this.emit('stopped');
-        resolve();
-      });
+      this.wss.close(() => { this.emit('stopped'); resolve(); });
     });
   }
 
-  /**
-   * Set the provider adapter for session creation
-   */
-  setAdapter(adapter: IProviderAdapter): void {
-    this.adapter = adapter;
-  }
-
-  /**
-   * Register RPC handler
-   */
-  registerRPCHandler(method: string, handler: (params: any, client: ClientConnection) => Promise<any>): void {
-    this.rpcHandlers.set(method, { method, handler });
-    this.emit('rpc:registered', { method });
-  }
-
-  /**
-   * Broadcast event to all clients subscribed to a session
-   */
-  broadcastToSession(sessionId: SessionId, event: SessionEvent): void {
-    const message: WSEventMessage = {
-      type: 'event',
-      sessionId,
-      event,
-    };
-
-    const messageStr = JSON.stringify(message);
-
-    this.clients.forEach((client) => {
-      if (client.subscriptions.has(sessionId) && client.socket.readyState === WebSocket.OPEN) {
-        client.socket.send(messageStr);
-      }
-    });
-  }
-
-  /**
-   * Send message to specific client
-   */
-  sendToClient(clientId: string, message: WSMessage): void {
-    const client = this.clients.get(clientId);
-    if (!client || client.socket.readyState !== WebSocket.OPEN) {
-      return;
-    }
-
-    client.socket.send(JSON.stringify(message));
-  }
-
-  /**
-   * Get connected clients count
-   */
   getClientCount(): number {
     return this.clients.size;
   }
 
-  /**
-   * Get clients subscribed to a session
-   */
-  getSessionSubscribers(sessionId: SessionId): string[] {
-    const subscribers: string[] = [];
-
-    this.clients.forEach((client, clientId) => {
-      if (client.subscriptions.has(sessionId)) {
-        subscribers.push(clientId);
+  // 广播给所有在线客户端
+  private broadcast(data: object): void {
+    const msg = JSON.stringify(data);
+    this.clients.forEach((client) => {
+      if (client.socket.readyState === WebSocket.OPEN) {
+        client.socket.send(msg);
       }
     });
-
-    return subscribers;
   }
 
-  /**
-   * Handle new WebSocket connection
-   */
+  private send(client: ClientConnection, data: object): void {
+    if (client.socket.readyState === WebSocket.OPEN) {
+      client.socket.send(JSON.stringify(data));
+    }
+  }
+
   private async handleConnection(socket: WebSocket, request: IncomingMessage): Promise<void> {
-    // Check max connections
     if (this.clients.size >= this.options.maxConnections) {
       socket.close(1008, 'Maximum connections reached');
       return;
     }
 
-    const clientId = `client_${++this.connectionSeq}_${Date.now()}`;
+    // 可选 Bearer token 鉴权
+    if (this.options.authRequired && this.options.authValidator) {
+      const auth = request.headers['authorization'] || '';
+      const token = auth.replace(/^Bearer\s+/i, '');
+      const ok = await this.options.authValidator(token).catch(() => false);
+      if (!ok) { socket.close(1008, 'Unauthorized'); return; }
+    }
 
-    const client: ClientConnection = {
-      id: clientId,
-      socket,
-      authenticated: !this.options.authRequired,
-      metadata: {},
-      subscriptions: new Set(),
-    };
-
+    const clientId = `c${++this.connectionSeq}_${Date.now()}`;
+    const client: ClientConnection = { id: clientId, socket };
     this.clients.set(clientId, client);
 
-    console.log(`Client ${clientId} connected (${this.clients.size} total)`);
+    console.log(`[WS] Client ${clientId} connected (${this.clients.size} total)`);
     this.emit('client:connected', { clientId });
 
-    // Handle authentication if required
-    if (this.options.authRequired) {
-      const authHeader = request.headers['authorization'];
-      if (!authHeader || !this.options.authValidator) {
-        socket.close(1008, 'Authentication required');
-        this.clients.delete(clientId);
-        return;
-      }
-
-      const token = authHeader.replace(/^Bearer\s+/i, '');
-      const isValid = await this.options.authValidator(token);
-
-      if (!isValid) {
-        socket.close(1008, 'Invalid authentication token');
-        this.clients.delete(clientId);
-        return;
-      }
-
-      client.authenticated = true;
-    }
-
-    // Setup event handlers
-    socket.on('message', (data: Buffer | string) => this.handleMessage(clientId, data));
-    socket.on('close', () => this.handleDisconnect(clientId));
-    socket.on('error', (error) => this.handleError(clientId, error));
-
-    // Send welcome message
-    this.sendToClient(clientId, {
-      type: 'subscribe',
-      data: {
-        clientId,
-        message: 'Connected to OpenClaw Claude Adapter',
-      },
+    socket.on('message', (data) => this.handleMessage(client, data.toString()));
+    socket.on('close', () => {
+      this.clients.delete(clientId);
+      console.log(`[WS] Client ${clientId} disconnected`);
+      this.emit('client:disconnected', { clientId });
     });
+    socket.on('error', (err) => this.emit('client:error', { clientId, error: err }));
   }
 
-  /**
-   * Handle incoming WebSocket message
-   */
-  private async handleMessage(clientId: string, data: Buffer | string): Promise<void> {
-    const client = this.clients.get(clientId);
-    if (!client) {
+  private async handleMessage(client: ClientConnection, raw: string): Promise<void> {
+    let msg: any;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      this.send(client, { error: 'Invalid JSON' });
       return;
     }
+
+    const { type, id, sessionId, data, params } = msg;
 
     try {
-      const message: WSMessage = JSON.parse(data.toString());
-
-      switch (message.type) {
-        case 'subscribe':
-          await this.handleSubscribe(client, message);
+      switch (type) {
+        case 'session.create': {
+          if (!this.adapter) throw new Error('No adapter configured');
+          const sid = await this.sessionManager.createSession(this.adapter, {
+            workingDirectory: params?.workingDirectory || process.cwd(),
+            env: params?.env,
+            timeout: params?.timeout,
+          });
+          this.send(client, { id, result: { sessionId: sid } });
           break;
-
-        case 'unsubscribe':
-          await this.handleUnsubscribe(client, message);
-          break;
-
-        case 'input':
-          await this.handleInput(client, message);
-          break;
-
-        case 'approve':
-          await this.handleApprove(client, message);
-          break;
-
-        case 'deny':
-          await this.handleDeny(client, message);
-          break;
-
-        default:
-          // Check if it's an RPC call
-          if ('method' in message && 'params' in message) {
-            await this.handleRPC(client, message as any);
-          } else {
-            console.warn(`Unknown message type from client ${clientId}:`, message.type);
-          }
-      }
-    } catch (error) {
-      console.error(`Error handling message from client ${clientId}:`, error);
-      this.sendToClient(clientId, {
-        type: 'subscribe',
-        data: { error: 'Invalid message format' },
-      });
-    }
-  }
-
-  /**
-   * Handle session subscription
-   */
-  private async handleSubscribe(client: ClientConnection, message: WSMessage): Promise<void> {
-    const sessionId = message.sessionId;
-    if (!sessionId) {
-      this.sendToClient(client.id, {
-        type: 'subscribe',
-        data: { error: 'Session ID required' },
-      });
-      return;
-    }
-
-    // Verify session exists
-    const session = this.sessionManager.getSession(sessionId);
-    if (!session) {
-      this.sendToClient(client.id, {
-        type: 'subscribe',
-        data: { error: 'Session not found' },
-      });
-      return;
-    }
-
-    // Add subscription
-    client.subscriptions.add(sessionId);
-    client.sessionId = sessionId;
-
-    console.log(`Client ${client.id} subscribed to session ${sessionId}`);
-    this.emit('client:subscribed', { clientId: client.id, sessionId });
-
-    // Send confirmation
-    this.sendToClient(client.id, {
-      type: 'subscribe',
-      sessionId,
-      data: { status: 'subscribed', session },
-    });
-  }
-
-  /**
-   * Handle session unsubscribe
-   */
-  private async handleUnsubscribe(client: ClientConnection, message: WSMessage): Promise<void> {
-    const sessionId = message.sessionId;
-    if (!sessionId) {
-      return;
-    }
-
-    client.subscriptions.delete(sessionId);
-
-    console.log(`Client ${client.id} unsubscribed from session ${sessionId}`);
-    this.emit('client:unsubscribed', { clientId: client.id, sessionId });
-
-    this.sendToClient(client.id, {
-      type: 'unsubscribe',
-      sessionId,
-      data: { status: 'unsubscribed' },
-    });
-  }
-
-  /**
-   * Handle input message
-   */
-  private async handleInput(client: ClientConnection, message: WSMessage): Promise<void> {
-    const sessionId = message.sessionId;
-    const input = message.data as string;
-
-    if (!sessionId || !input) {
-      this.sendToClient(client.id, {
-        type: 'input',
-        data: { error: 'Session ID and input required' },
-      });
-      return;
-    }
-
-    try {
-      await this.sessionManager.sendInput(sessionId, input);
-      this.emit('input:sent', { clientId: client.id, sessionId, input });
-    } catch (error) {
-      const err = error as Error;
-      this.sendToClient(client.id, {
-        type: 'input',
-        sessionId,
-        data: { error: err.message },
-      });
-    }
-  }
-
-  /**
-   * Handle approval
-   */
-  private async handleApprove(client: ClientConnection, message: WSMessage): Promise<void> {
-    const sessionId = message.sessionId;
-    if (!sessionId) {
-      return;
-    }
-
-    try {
-      await this.sessionManager.approveRequest(sessionId);
-      this.emit('approval:granted', { clientId: client.id, sessionId });
-    } catch (error) {
-      const err = error as Error;
-      this.sendToClient(client.id, {
-        type: 'approve',
-        sessionId,
-        data: { error: err.message },
-      });
-    }
-  }
-
-  /**
-   * Handle denial
-   */
-  private async handleDeny(client: ClientConnection, message: WSMessage): Promise<void> {
-    const sessionId = message.sessionId;
-    if (!sessionId) {
-      return;
-    }
-
-    try {
-      await this.sessionManager.denyRequest(sessionId);
-      this.emit('approval:denied', { clientId: client.id, sessionId });
-    } catch (error) {
-      const err = error as Error;
-      this.sendToClient(client.id, {
-        type: 'deny',
-        sessionId,
-        data: { error: err.message },
-      });
-    }
-  }
-
-  /**
-   * Handle RPC call
-   */
-  private async handleRPC(client: ClientConnection, message: any): Promise<void> {
-    const { method, params, id } = message;
-
-    const handler = this.rpcHandlers.get(method);
-    if (!handler) {
-      this.sendToClient(client.id, {
-        type: 'subscribe',
-        data: { id, error: `Method ${method} not found` },
-      });
-      return;
-    }
-
-    try {
-      const result = await handler.handler(params, client);
-      this.sendToClient(client.id, {
-        type: 'subscribe',
-        data: { id, result },
-      });
-    } catch (error) {
-      const err = error as Error;
-      this.sendToClient(client.id, {
-        type: 'subscribe',
-        data: { id, error: err.message },
-      });
-    }
-  }
-
-  /**
-   * Handle client disconnect
-   */
-  private handleDisconnect(clientId: string): void {
-    const client = this.clients.get(clientId);
-    if (!client) {
-      return;
-    }
-
-    console.log(`Client ${clientId} disconnected`);
-    this.emit('client:disconnected', { clientId });
-
-    this.clients.delete(clientId);
-  }
-
-  /**
-   * Handle client error
-   */
-  private handleError(clientId: string, error: Error): void {
-    console.error(`Client ${clientId} error:`, error);
-    this.emit('client:error', { clientId, error });
-  }
-
-  /**
-   * Setup session manager event listeners
-   */
-  private setupSessionManagerListeners(): void {
-    // Forward all session events to subscribed clients
-    this.sessionManager.on('session:event', ({ sessionId, event }) => {
-      this.broadcastToSession(sessionId, event);
-    });
-
-    // Forward approval requests
-    this.sessionManager.on('session:approval-needed', ({ sessionId, message }) => {
-      this.broadcastToSession(sessionId, {
-        type: 'approval_request' as any,
-        sessionId,
-        message,
-        timestamp: Date.now(),
-      } as any);
-    });
-  }
-
-  /**
-   * Register default RPC handlers
-   */
-  private registerDefaultRPCHandlers(): void {
-    // Create session
-    this.registerRPCHandler('session.create', async (params, _client) => {
-      if (!this.adapter) {
-        throw new Error('No adapter configured. Call setAdapter() first.');
-      }
-      const sessionId = await this.sessionManager.createSession(
-        this.adapter,
-        {
-          workingDirectory: params?.workingDirectory || process.cwd(),
-          env: params?.env || process.env,
-          timeout: params?.timeout,
         }
-      );
-      return { sessionId };
-    });
 
-    // Abort session
-    this.registerRPCHandler('session.abort', async (params, _client) => {
-      const { sessionId } = params;
-      await this.sessionManager.interruptSession(sessionId);
-      return { status: 'aborted' };
-    });
+        case 'session.list': {
+          const sessions = this.sessionManager.listSessions();
+          this.send(client, { id, result: { sessions } });
+          break;
+        }
 
-    // Switch mode
-    this.registerRPCHandler('session.switch', async (params, _client) => {
-      const { sessionId } = params;
-      const newMode = await this.sessionManager.switchMode(sessionId);
-      return { status: 'switched', mode: newMode };
-    });
+        case 'session.stop': {
+          if (!sessionId) throw new Error('sessionId required');
+          await this.sessionManager.stopSession(sessionId);
+          this.send(client, { id, result: { success: true } });
+          break;
+        }
 
-    // List sessions
-    this.registerRPCHandler('session.list', async (_params, _client) => {
-      const sessions = this.sessionManager.listSessions();
-      return { sessions };
-    });
+        case 'input': {
+          if (!sessionId) throw new Error('sessionId required');
+          if (data === undefined || data === null) throw new Error('data required');
+          await this.sessionManager.sendInput(sessionId, String(data));
+          this.emit('input:sent', { clientId: client.id, sessionId, input: data });
+          break;
+        }
 
-    // Get session status
-    this.registerRPCHandler('session.status', async (params, _client) => {
-      const { sessionId } = params;
-      const status = this.sessionManager.getSession(sessionId);
-      return { status };
-    });
+        case 'approve': {
+          if (!sessionId) throw new Error('sessionId required');
+          await this.sessionManager.approveRequest(sessionId);
+          this.send(client, { id, result: { success: true } });
+          break;
+        }
+
+        case 'deny': {
+          if (!sessionId) throw new Error('sessionId required');
+          await this.sessionManager.denyRequest(sessionId);
+          this.send(client, { id, result: { success: true } });
+          break;
+        }
+
+        // 兼容旧 RPC 格式 { method, params, id }
+        default: {
+          if (msg.method) {
+            await this.handleLegacyRPC(client, msg);
+          } else {
+            this.send(client, { id, error: `Unknown type: ${type}` });
+          }
+        }
+      }
+    } catch (err) {
+      const message = (err as Error).message;
+      if (sessionId) {
+        this.broadcast({ event: { type: 'error', sessionId, data: message } });
+      }
+      this.send(client, { id, error: message });
+    }
+  }
+
+  // 兼容旧版 { method: "session.create", params, id } 格式
+  private async handleLegacyRPC(client: ClientConnection, msg: any): Promise<void> {
+    const { method, params, id } = msg;
+    await this.handleMessage(client, JSON.stringify({ type: method, id, params, ...params }));
   }
 }
